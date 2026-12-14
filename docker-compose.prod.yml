@@ -1,0 +1,314 @@
+# Production stack: PostgreSQL, a one-shot migration job, the 25 backend
+# services, the unified web app, and Caddy for HTTPS.
+#
+#   cp .env.example .env      # then fill in every secret
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Only Caddy publishes ports. Every service is reachable from the others by
+# its compose name; nothing but the web app, the USSD/SMS gateway callbacks,
+# the payment webhooks and the realtime socket is exposed to the internet
+# (see infrastructure/Caddyfile).
+
+name: a-health
+
+x-service-urls: &service-urls
+  AUTH_SERVICE_URL: http://auth:4001
+  PATIENT_SERVICE_URL: http://patient:4002
+  DOCTOR_SERVICE_URL: http://doctor:4003
+  APPOINTMENT_SERVICE_URL: http://appointment:4004
+  CONSULTATION_SERVICE_URL: http://consultation:4005
+  MESSAGING_SERVICE_URL: http://messaging:4006
+  FOLLOWUP_SERVICE_URL: http://followup:4007
+  NOTIFICATION_SERVICE_URL: http://notification:4008
+  AI_SERVICE_URL: http://ai:4009
+  EMERGENCY_SERVICE_URL: http://emergency:4010
+  PHARMACY_SERVICE_URL: http://pharmacy:4011
+  PAYMENT_SERVICE_URL: http://payment:4012
+  DIAGNOSTICS_SERVICE_URL: http://diagnostics:4013
+  QUALITY_SERVICE_URL: http://quality:4014
+  FAMILIES_SERVICE_URL: http://families:4015
+  EDUCATION_SERVICE_URL: http://education:4016
+  NETWORK_SERVICE_URL: http://network:4017
+  INSURANCE_SERVICE_URL: http://insurance:4018
+  RESEARCH_SERVICE_URL: http://research:4019
+  SURVEILLANCE_SERVICE_URL: http://surveillance:4020
+  GATEWAY_SERVICE_URL: http://gateway:4021
+  SYNC_SERVICE_URL: http://sync:4022
+  DEVICES_SERVICE_URL: http://devices:4023
+  PREVENTION_SERVICE_URL: http://prevention:4024
+  FACILITIES_SERVICE_URL: http://facilities:4025
+
+x-service: &service
+  image: a-health:latest
+  restart: unless-stopped
+  init: true
+  env_file: .env
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-ahealth}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: a-health:latest
+    env_file: .env
+    working_dir: /repo/packages/database
+    command: ["node_modules/.bin/prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  auth:
+    <<: *service
+    working_dir: /repo/services/auth
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4001
+
+  patient:
+    <<: *service
+    working_dir: /repo/services/patient
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4002
+
+  doctor:
+    <<: *service
+    working_dir: /repo/services/doctor
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4003
+
+  appointment:
+    <<: *service
+    working_dir: /repo/services/appointment
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4004
+
+  consultation:
+    <<: *service
+    working_dir: /repo/services/consultation
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4005
+
+  messaging:
+    <<: *service
+    working_dir: /repo/services/messaging
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4006
+      PUBLIC_WS_URL: ${PUBLIC_WS_URL:?set PUBLIC_WS_URL in .env}
+
+  followup:
+    <<: *service
+    working_dir: /repo/services/followup
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4007
+
+  notification:
+    <<: *service
+    working_dir: /repo/services/notification
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4008
+
+  ai:
+    <<: *service
+    working_dir: /repo/services/ai
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4009
+
+  emergency:
+    <<: *service
+    working_dir: /repo/services/emergency
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4010
+
+  pharmacy:
+    <<: *service
+    working_dir: /repo/services/pharmacy
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4011
+
+  payment:
+    <<: *service
+    working_dir: /repo/services/payment
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4012
+
+  diagnostics:
+    <<: *service
+    working_dir: /repo/services/diagnostics
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4013
+
+  quality:
+    <<: *service
+    working_dir: /repo/services/quality
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4014
+
+  families:
+    <<: *service
+    working_dir: /repo/services/families
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4015
+
+  education:
+    <<: *service
+    working_dir: /repo/services/education
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4016
+
+  network:
+    <<: *service
+    working_dir: /repo/services/network
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4017
+
+  insurance:
+    <<: *service
+    working_dir: /repo/services/insurance
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4018
+
+  research:
+    <<: *service
+    working_dir: /repo/services/research
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4019
+
+  surveillance:
+    <<: *service
+    working_dir: /repo/services/surveillance
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4020
+
+  gateway:
+    <<: *service
+    working_dir: /repo/services/gateway
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4021
+
+  sync:
+    <<: *service
+    working_dir: /repo/services/sync
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4022
+
+  devices:
+    <<: *service
+    working_dir: /repo/services/devices
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4023
+
+  prevention:
+    <<: *service
+    working_dir: /repo/services/prevention
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4024
+
+  facilities:
+    <<: *service
+    working_dir: /repo/services/facilities
+    command: ["node", "--import", "tsx", "src/index.ts"]
+    environment:
+      <<: *service-urls
+      PORT: 4025
+
+  web:
+    <<: *service
+    working_dir: /repo/apps/web
+    command: ["node_modules/.bin/next", "start", "-p", "3000"]
+    environment:
+      <<: *service-urls
+      NEXTAUTH_URL_INTERNAL: http://web:3000
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./infrastructure/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - gateway
+      - payment
+      - messaging
+
+volumes:
+  pg_data:
+  caddy_data:
+  caddy_config:

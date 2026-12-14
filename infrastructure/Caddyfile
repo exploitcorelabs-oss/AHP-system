@@ -1,0 +1,38 @@
+# HTTPS is automatic: Caddy obtains and renews Let's Encrypt certificates for
+# both hostnames once their DNS points at this server.
+#
+# WEB_DOMAIN  the staff web app, e.g. app.example.co.tz
+# API_DOMAIN  public callbacks only, e.g. api.example.co.tz
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$WEB_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:3000
+}
+
+{$API_DOMAIN} {
+	encode zstd gzip
+
+	# USSD and SMS aggregator callbacks (HMAC-signed with GATEWAY_SHARED_SECRET).
+	handle /gateway/* {
+		reverse_proxy gateway:4021
+	}
+
+	# Mobile money provider webhooks (signed per provider).
+	handle /payments/webhooks/* {
+		reverse_proxy payment:4012
+	}
+
+	# Realtime messaging socket.
+	handle /realtime* {
+		reverse_proxy messaging:4006
+	}
+
+	# Everything else stays internal until a mobile client needs it.
+	handle {
+		respond "Not found" 404
+	}
+}
