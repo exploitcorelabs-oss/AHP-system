@@ -1,0 +1,151 @@
+# Started from the workflow setup-ci.sh generates, now maintained here.
+# Contract and migrations run once; every service is type-checked and tested
+# in parallel against its own throwaway Postgres; the web app and the
+# production image are built so a broken deploy is caught before the VPS.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Test-only values. Nothing here is a real secret.
+env:
+  DATABASE_URL: postgresql://ahealth:ahealth@localhost:5432/ahealth_dev?schema=public
+  JWT_SECRET: ci-test-secret-32-characters-minimum-000
+  JWT_ISSUER: a-health
+  JWT_AUDIENCE: a-health-api
+  OTP_ECHO_IN_RESPONSE: "true"
+  GATEWAY_SHARED_SECRET: ci-gateway-secret-0000
+  WEBHOOK_SECRET_MPESA: ci-webhook-secret-mpesa
+  WEBHOOK_SECRET_TIGO_PESA: ci-webhook-secret-tigo
+  WEBHOOK_SECRET_AIRTEL_MONEY: ci-webhook-secret-airtel
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @a-health/database exec prisma generate
+      - run: pnpm --filter @a-health/api lint
+
+  migrate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ahealth
+          POSTGRES_PASSWORD: ahealth
+          POSTGRES_DB: ahealth_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ahealth -d ahealth_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @a-health/database exec prisma generate
+      - run: pnpm --filter @a-health/database exec prisma migrate deploy
+
+  service:
+    needs: [contract, migrate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - auth
+          - patient
+          - doctor
+          - appointment
+          - consultation
+          - messaging
+          - followup
+          - notification
+          - ai
+          - emergency
+          - pharmacy
+          - payment
+          - diagnostics
+          - quality
+          - families
+          - education
+          - network
+          - insurance
+          - research
+          - surveillance
+          - gateway
+          - sync
+          - devices
+          - prevention
+          - facilities
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ahealth
+          POSTGRES_PASSWORD: ahealth
+          POSTGRES_DB: ahealth_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ahealth -d ahealth_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @a-health/database exec prisma generate
+      - run: pnpm --filter @a-health/database exec prisma migrate deploy
+      - name: Typecheck
+        run: pnpm --filter @a-health/${{ matrix.service }} exec tsc --noEmit
+      - name: Test
+        run: pnpm --filter @a-health/${{ matrix.service }} test
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @a-health/database exec prisma generate
+      - run: pnpm --filter a-health-web exec tsc --noEmit
+      - run: pnpm --filter a-health-web build
+
+  image:
+    needs: [contract]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production image
+        run: docker build -t a-health:ci .

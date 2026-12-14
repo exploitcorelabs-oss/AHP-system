@@ -6,6 +6,7 @@ import type { AppError } from '@a-health/http';
 import * as emergencies from '../services/emergencyRequest.service.js';
 import * as units from '../services/transportUnit.service.js';
 import { isLegalStatusTransition, canDispatch } from '../services/transition.js';
+import { bus } from '../events.js';
 
 if (!/_dev|_test|localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL ?? '')) {
   throw new Error('Refusing to run tests outside a development database');
@@ -34,6 +35,9 @@ after(async () => {
     await prisma.patientProfile.deleteMany({ where: { userId: id } }).catch(() => undefined);
     await prisma.user.delete({ where: { id } }).catch(() => undefined);
   }
+  // Dispatching publishes on the Postgres event bus, which holds its own
+  // connection open; without closing it the test process never exits.
+  await bus.close();
   await prisma.$disconnect();
 });
 

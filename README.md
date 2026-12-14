@@ -4,7 +4,7 @@ A-health is a proactive digital health platform for Tanzania. It connects patien
 
 The system targets five gaps identified in the *African Digital Health Ecosystem* blueprint (see `docs/`): facility overburden, unemployed clinicians, the follow-up void, medication misuse, and late pathology discovery.
 
-> **Status (system review, December 2026):** the backend is feature-complete against its API contract and all 25 services plus the unified web app type-check cleanly. It is **not yet deployable to production**: there are no production container images, no CI pipeline in the repository, and every external integration (SMS, USSD, mobile money, AI models) currently runs on a local stub. The [deployment checklist](#what-is-needed-to-deploy) below lists everything that must be provisioned.
+> **Status (December 2026):** the platform is deployed and running on a VPS. The backend is feature-complete against its API contract, all 25 services and the unified web app type-check cleanly, and every service's test suite passes against a fresh database. The repository now carries a production image, a Compose stack with HTTPS, a CI pipeline and an `.env.example`. What remains is [production hardening](#production-hardening): connecting the real SMS, USSD and mobile money providers, object storage, backups, monitoring and the compliance approvals.
 
 ---
 
@@ -16,7 +16,7 @@ The system targets five gaps identified in the *African Digital Health Ecosystem
 4. [Architecture](#architecture)
 5. [Repository layout](#repository-layout)
 6. [Running locally](#running-locally)
-7. [What is needed to deploy](#what-is-needed-to-deploy)
+7. [Deployment](#deployment)
 8. [Configuration reference](#configuration-reference)
 9. [System review findings](#system-review-findings)
 
@@ -145,10 +145,15 @@ services/       25 backend services
 packages/       api, database, http, logger, config, types, ui, utils
 docs/           Blueprint, system analysis and design, integration and coverage reports
 scripts/        Local start/stop/status scripts, staff demo seeding
-a-health-api-v1.yaml     OpenAPI contract
-docker-compose.dev.yml   Development stack (Postgres + all services)
-Dockerfile.dev           Shared development image (not for production)
-*.sh (repo root)         One-off schema/fix/seed scripts from development history
+infrastructure/ Caddyfile (HTTPS reverse proxy)
+.github/        CI workflow
+a-health-api-v1.yaml      OpenAPI contract
+Dockerfile                Production image (all services and the web app)
+docker-compose.prod.yml   Production stack: Postgres, migrations, services, web, Caddy
+.env.example              Every production setting, with placeholders
+Dockerfile.dev            Development image
+docker-compose.dev.yml    Development stack
+*.sh (repo root)          Scaffolding, schema and fix scripts from development history
 ```
 
 ---
@@ -194,75 +199,105 @@ Integration tests run against a live development database and refuse to run outs
 
 ---
 
-## What is needed to deploy
+## Deployment
 
-Everything below is outside the repository and must be provisioned, bought or configured before go-live. Items are grouped by priority.
+The system runs on a VPS today. The setup that runs it is now in this repository too, so a new server, or a rebuilt one, can be brought up from the repo alone.
 
-### 1. Required infrastructure
+### How it runs
 
-| Need | Why | Suggested options |
-|---|---|---|
-| **Container registry** | Store production images for 25 services and the web app. | GitHub Container Registry, AWS ECR, Google Artifact Registry |
-| **Container runtime / orchestrator** | Run 26 processes with health checks, restarts and scaling. Every service exposes `GET /health`. | Kubernetes (EKS, GKE, AKS, or k3s), AWS ECS, Docker Swarm for a small first deployment |
-| **Managed PostgreSQL 16** | The single system of record. Needs automated backups, point-in-time recovery, encryption at rest. | AWS RDS / Aurora, Google Cloud SQL, Azure Database for PostgreSQL, or self-managed with Patroni |
-| **API gateway / reverse proxy** | The SA&D specifies Kong. Today the web app routes to each service by its own URL table (`apps/web/lib/services.ts`); setting `API_GATEWAY_URL` switches it to one gateway. The gateway also needs rate limiting, TLS termination and WebSocket support for `/realtime`. | Kong, NGINX, Traefik, AWS API Gateway + ALB |
-| **Domain names and TLS certificates** | Public HTTPS for the web app, the API, the WebSocket endpoint and provider webhooks. | Let's Encrypt via cert-manager, AWS ACM, Cloudflare |
-| **Secrets manager** | `JWT_SECRET`, `NEXTAUTH_SECRET`, `GATEWAY_SHARED_SECRET`, database credentials, provider keys and webhook secrets are dev placeholders today. | AWS Secrets Manager, HashiCorp Vault, Google Secret Manager, Kubernetes Secrets with Sealed Secrets or External Secrets |
-| **Object storage** | Messages and voice notes carry an `attachment_key`, and transcription takes an `audioKey`, but there is no storage or upload service yet. One is needed for images, documents and voice notes, plus signed-URL upload/download. | AWS S3, Google Cloud Storage, Cloudflare R2, MinIO |
+| Piece | What it does |
+|---|---|
+| `Dockerfile` | One production image for all 25 services and the web app: frozen `pnpm install`, Prisma client generated and the Next.js app built at image build time, `NODE_ENV=production`, runs as the non-root `node` user. |
+| `docker-compose.prod.yml` | PostgreSQL 16 with a persistent volume, a one-shot `migrate` job (`prisma migrate deploy`) that every service waits for, the 25 services, the web app, and Caddy. Containers restart automatically and logs are rotated. Only Caddy publishes ports. |
+| `infrastructure/Caddyfile` | Automatic Let's Encrypt HTTPS. `WEB_DOMAIN` serves the web app. `API_DOMAIN` exposes only what outside parties must reach: USSD/SMS callbacks (`/gateway/*`), mobile money webhooks (`/payments/webhooks/*`) and the realtime socket (`/realtime`). Every other API stays on the private Docker network. |
+| `.env.example` | Every setting the stack reads, grouped and commented. |
+| `.github/workflows/ci.yml` | On every push and pull request: contract lint, migrations on a throwaway Postgres, type-check and tests for each service in parallel, web app type-check and build, and a production image build. |
 
-Note on the database: cross-service events use Postgres `LISTEN/NOTIFY`, which needs session-level connections. If you put PgBouncer in front of Postgres, run it in session mode or give the event listeners a direct connection.
+Bringing it up on a server with Docker installed:
 
-### 2. Required third-party providers (Tanzania)
+```bash
+cp .env.example .env        # fill in every value; generate secrets with: openssl rand -base64 48
+docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml ps
+```
 
-Each of these is currently a console stub. The code has a single adapter seam for each, so wiring one is a new adapter plus credentials, not a change to business logic.
+Updating after a merge:
+
+```bash
+git pull
+docker compose -f docker-compose.prod.yml up -d --build   # migrations run before services restart
+```
+
+Two settings to know about:
+
+- With `NODE_ENV=production`, services refuse to start while `SMS_PROVIDER` or `MOBILE_MONEY_PROVIDER` is `console`, or while `OTP_ECHO_IN_RESPONSE` is on. That is deliberate: a production system that silently sends no OTPs or takes no payments is worse than one that won't start.
+- Cross-service events use Postgres `LISTEN/NOTIFY`, which needs session-level connections. If PgBouncer is ever put in front of Postgres, run it in session mode.
+
+This stack was tested end to end from a clean machine: the image builds, migrations apply, all services report healthy on `/health` with the database connected, the web app is served through Caddy, gateway callbacks without a valid signature are rejected, and internal APIs return 404 from the public side.
+
+### Production hardening
+
+Everything below is still outside the repository and needs to be provisioned, contracted or configured. Items are grouped by priority.
+
+#### 1. Third-party providers (Tanzania)
+
+Each of these is still a console stub in code. There is one adapter seam for each, so wiring one is a thin adapter plus credentials, not a change to business logic.
 
 | Provider | Used by | What to obtain | Config |
 |---|---|---|---|
 | **SMS aggregator** | `notification`, OTP in `auth`, SMS fallback in `messaging` | Account, API key, approved sender ID (`A-HEALTH`), TCRA-compliant setup. Options include Africa's Talking, Beem Africa, NextSMS, Twilio. The generic `http` provider may need a small adapter for the chosen vendor's payload. | `SMS_PROVIDER=http`, `SMS_GATEWAY_URL`, `SMS_GATEWAY_KEY`, `SMS_SENDER_ID` |
-| **USSD short code + aggregator** | `gateway` | A USSD short code leased through an aggregator or operator (Vodacom, Tigo/Yas, Airtel, Halotel), with callbacks pointed at the gateway service. | `GATEWAY_SHARED_SECRET` |
-| **Mobile money** | `payment` | Merchant accounts and API access for M-Pesa (Vodacom), Tigo Pesa / Mixx by Yas, and Airtel Money, or a single aggregator such as Selcom, AzamPay, ClickPesa or DPO. Webhook signing secrets per provider. | `MOBILE_MONEY_PROVIDER=http`, `MOBILE_MONEY_GATEWAY_URL`, `MOBILE_MONEY_GATEWAY_KEY`, `WEBHOOK_SECRET_MPESA`, `WEBHOOK_SECRET_TIGO_PESA`, `WEBHOOK_SECRET_AIRTEL_MONEY` |
+| **USSD short code + aggregator** | `gateway` | A USSD short code leased through an aggregator or operator (Vodacom, Tigo/Yas, Airtel, Halotel), with callbacks pointed at `https://API_DOMAIN/gateway/ussd/session`. | `GATEWAY_SHARED_SECRET` |
+| **Mobile money** | `payment` | Merchant accounts and API access for M-Pesa (Vodacom), Tigo Pesa / Mixx by Yas and Airtel Money, or one aggregator such as Selcom, AzamPay, ClickPesa or DPO. Webhooks go to `https://API_DOMAIN/payments/webhooks/<provider>`. | `MOBILE_MONEY_PROVIDER=http`, `MOBILE_MONEY_GATEWAY_URL`, `MOBILE_MONEY_GATEWAY_KEY`, `WEBHOOK_SECRET_MPESA`, `WEBHOOK_SECRET_TIGO_PESA`, `WEBHOOK_SECRET_AIRTEL_MONEY` |
 | **Card payments** | `payment` | Card acquirer or payment gateway (for example DPO, Selcom, Flutterwave, Pesapal). | Adapter not yet written |
 
-### 3. Optional or phase-two integrations
-
-| Need | Used by | Notes |
-|---|---|---|
-| **LLM hosting** | `ai` chat | Any OpenAI-compatible endpoint. The design targets self-hosted Llama 3.1 or MedGemma behind vLLM or TGI on a GPU host. Set `CHAT_PROVIDER=openai_compatible`, `CHAT_MODEL_ENDPOINT`, `CHAT_MODEL_KEY`, `CHAT_MODEL_NAME`. The rule-based stub is safe to ship with. |
-| **Speech-to-text** | `ai` transcription | A Whisper-compatible HTTP endpoint (self-hosted faster-whisper, or a hosted API) that supports Swahili. Set `TRANSCRIBE_PROVIDER=whisper_http`, `TRANSCRIBE_ENDPOINT`. Needs object storage first. |
-| **Push notifications** | mobile app (not built) | Firebase Cloud Messaging and Apple Push Notification service once a native app exists. |
-| **Mobile build tooling** | mobile app (not built) | Expo / EAS, Apple Developer and Google Play accounts. |
-| **Insurance payer APIs** | `insurance` | NHIF and private insurers, for live eligibility and claims. Today coverage data is internal only. |
-| **Ambulance / transport partners** | `emergency` | Real dispatch integration; transport units are an internal registry today. |
-| **Device vendors** | `devices` | Telemetry feeds from wearable and vehicle-sensor vendors. |
-| **Maps and geocoding** | `emergency`, `facilities` | Optional, for address search and routing (Google Maps Platform, Mapbox, OpenStreetMap/Nominatim). Distance is computed in-house today. |
-
-### 4. Delivery and operations tooling
+#### 2. Infrastructure
 
 | Need | Why | Suggested options |
 |---|---|---|
-| **CI/CD pipeline** | There is no `.github/workflows` (or other CI config) in the repository. A pipeline should lint the contract, run migrations against a throwaway database, type-check and test all services, build images, and deploy. | GitHub Actions, GitLab CI |
-| **Production Dockerfiles** | `Dockerfile.dev` installs the whole workspace and runs `tsx`. Production needs per-service multi-stage builds (`tsc` to `dist/`, `pnpm deploy --prod`), a non-root user, and a Next.js standalone build for `apps/web`. | Docker, Buildpacks |
-| **Infrastructure as code** | Repeatable environments (staging and production). | Terraform, Pulumi, Helm charts |
-| **Log aggregation** | Services emit structured JSON logs with PII already redacted. | Grafana Loki, ELK / OpenSearch, Datadog, CloudWatch |
-| **Metrics, tracing, alerting** | SLA workers and dispatch workers need watching; Next.js already has OpenTelemetry hooks. | Prometheus + Grafana, OpenTelemetry Collector, Sentry for errors, an uptime monitor |
-| **Backups and disaster recovery** | Health records are regulated data. | Managed PITR plus off-site encrypted dumps, with tested restores |
-| **WAF and DDoS protection** | Public endpoints, USSD callbacks and payment webhooks. | Cloudflare, AWS WAF |
+| **Database backups** | Health records are regulated data, and Postgres currently lives in a Docker volume on the same VPS. Needs scheduled encrypted dumps off the server and a tested restore, or a move to managed Postgres with point-in-time recovery. | `pg_dump` cron to S3-compatible storage, pgBackRest, WAL-G, or a managed database |
+| **Object storage** | Messages and voice notes carry an `attachment_key`, and transcription takes an `audioKey`, but there is no storage or upload service yet. Needed for images, documents and voice notes, with signed-URL upload and download. | S3, Cloudflare R2, Google Cloud Storage, MinIO |
+| **Secrets handling** | Secrets live in `.env` on the server. Restrict its permissions (`chmod 600`), keep an offline copy, and rotate anything that was ever a development default. | `.env` with tight permissions, or Vault / a cloud secrets manager |
+| **Server hardening** | A single VPS is the whole platform. | SSH keys only, firewall allowing 22/80/443, unattended security updates, fail2ban |
+| **Capacity and failover** | 27 containers on one host. Watch memory; plan a second host or managed database before patient volume grows. | Larger VPS, managed Postgres, or Kubernetes later |
+| **API gateway for mobile clients** | Today the web app reaches services directly on the private network. When the mobile app needs public APIs, put a gateway with rate limiting in front (the SA&D specifies Kong); setting `API_GATEWAY_URL` points the web app at it. | Kong, or more routes in the Caddyfile with rate limiting |
 
-### 5. Compliance and organisational
+#### 3. Operations
+
+| Need | Why | Suggested options |
+|---|---|---|
+| **Automatic deploys** | CI tests and builds, but deploying is still a manual `git pull` and `up -d --build` on the VPS. | A deploy job over SSH, or images pushed to GitHub Container Registry and pulled on the server |
+| **Log aggregation** | Services emit structured JSON logs with PII redacted; they are only kept as rotated files on the host. | Grafana Loki, ELK / OpenSearch, Datadog |
+| **Monitoring and alerting** | SLA and dispatch workers need watching, and nobody is told if a container dies. | Uptime Kuma or another uptime monitor on `/health`, Prometheus + Grafana, Sentry for errors |
+| **WAF and DDoS protection** | Public web app, USSD callbacks and payment webhooks. | Cloudflare in front of the VPS |
+
+#### 4. Optional or phase-two integrations
+
+| Need | Used by | Notes |
+|---|---|---|
+| **LLM hosting** | `ai` chat | Any OpenAI-compatible endpoint, for example self-hosted Llama 3.1 or MedGemma behind vLLM or TGI on a GPU host. Set `CHAT_PROVIDER=openai_compatible` and the `CHAT_MODEL_*` values. The rule-based stub is safe to keep. |
+| **Speech-to-text** | `ai` transcription | A Whisper-compatible HTTP endpoint that supports Swahili. Set `TRANSCRIBE_PROVIDER=whisper_http`, `TRANSCRIBE_ENDPOINT`. Needs object storage first. |
+| **Push notifications** | mobile app (not built) | Firebase Cloud Messaging and Apple Push Notification service once a native app exists. |
+| **Mobile build tooling** | mobile app (not built) | Expo / EAS, Apple Developer and Google Play accounts. |
+| **Insurance payer APIs** | `insurance` | NHIF and private insurers, for live eligibility and claims. |
+| **Ambulance / transport partners** | `emergency` | Real dispatch integration; transport units are an internal registry today. |
+| **Device vendors** | `devices` | Telemetry feeds from wearable and vehicle-sensor vendors. |
+| **Maps and geocoding** | `emergency`, `facilities` | Address search and routing (Google Maps Platform, Mapbox, OpenStreetMap/Nominatim). |
+
+#### 5. Compliance and organisational
 
 - Registration with the Personal Data Protection Commission (PDPC) under Tanzania's Personal Data Protection Act, 2022, and a data-protection impact assessment.
-- A hosting decision that satisfies data-localisation and cross-border transfer rules for health data.
-- Ministry of Health / relevant council approvals for telemedicine, and a clinician-verification process against the Medical Council of Tanganyika register.
+- Confirm the VPS location satisfies data-localisation and cross-border transfer rules for health data.
+- Ministry of Health / relevant council approvals for telemedicine, and clinician verification against the Medical Council of Tanganyika register.
 - Ethics committee approval (for example NIMR) before the `research` service exposes datasets.
 - Clinical governance sign-off on the triage rules and AI models before any live model is enabled.
 - TCRA approvals for the SMS sender ID and USSD short code.
-- A penetration test and security review before go-live.
+- A penetration test before patient data goes live.
 
 ---
 
 ## Configuration reference
 
-There is no `.env.example` in the repository yet. These are the variables the code reads (validated with Zod in each service's `src/config/env.ts`).
+`.env.example` lists the production settings. These are the variables the code reads (validated with Zod in each service's `src/config/env.ts`).
 
 **Every service**
 
@@ -300,27 +335,34 @@ There is no `.env.example` in the repository yet. These are the variables the co
 
 ## System review findings
 
-A review of the repository in December 2026 found the following. Items marked **blocker** must be resolved before a production deployment.
+From the December 2026 review.
 
 **What is in good shape**
 
-- All 25 services and `apps/web` pass `tsc --noEmit` with no errors (checked after `pnpm install` and `prisma generate`).
-- Clean adapter seams for SMS, mobile money, chat models and transcription, so going live is mostly configuration plus thin vendor adapters.
+- All 25 services and `apps/web` pass `tsc --noEmit`, and every service's tests pass against a fresh, migrated database.
+- Clean adapter seams for SMS, mobile money, chat models and transcription, so going live with a provider is configuration plus a thin adapter.
 - Production safety guards: services refuse to start with stub SMS or payment providers, or with OTP echo, when `NODE_ENV=production`.
 - Security basics are shared through `packages/http`: Helmet, JSON size limits, `/health`, request ids, RBAC guards, idempotency keys, hash-chained audit log, raw-body HMAC verification for webhooks.
 
-**Gaps**
+**Fixed in this round**
+
+- Added the production image, Compose stack, Caddyfile, `.env.example` and CI workflow described under [Deployment](#deployment).
+- `emergency` tests never exited because the event-bus connection stayed open; they now close it.
+- Two `network` tests failed: one used a specialty that does not exist, and the other relied on request validation the service function did not repeat. The service now rejects a case discussion without a care thread on its own.
+- `.gitignore` ignored every `*.sql` file, so new Prisma migrations would have been left out of commits silently. Migrations are now exempt.
+- Removed 62 leftover `*.bak`, `*.pre-*` and duplicate files (git history keeps them).
+
+**Still open**
 
 | Severity | Finding |
 |---|---|
-| Blocker | No production Dockerfiles; `Dockerfile.dev` runs TypeScript through `tsx` with the whole workspace installed. |
-| Blocker | No CI configuration in the repository, although earlier docs describe one. |
-| Blocker | All secrets are development defaults; no `.env.example` documents what must be set. |
-| Blocker | SMS, USSD and mobile money providers are not contracted or wired. |
+| High | SMS, USSD and mobile money providers are not wired; see [Production hardening](#production-hardening). |
+| High | No database backups off the VPS. |
 | High | No object storage or upload endpoint, although messages and transcription reference stored files. |
-| High | No API gateway; the web app's per-service routing table is described in code as a stopgap. |
-| Medium | 55 leftover `*.bak` / `schema.prisma.pre-*` files and about 30 one-off `fix-*.sh` / `expand-*.sh` scripts at the repo root. Removing them (git history keeps them) would make the repo much easier to navigate. |
+| Medium | No monitoring or alerting. |
+| Medium | Deploys are manual. |
 | Medium | Patient-facing gaps listed under [Web application](#web-application); no native mobile app. |
+| Low | About 70 scaffolding and fix scripts remain at the repo root. They document how the code was built, but most are one-offs; moving them to `scripts/history/` would tidy the root. |
 | Low | `apps/doctor-admin`, `apps/admin` and `apps/analytics` duplicate the unified `apps/web`; decide whether to retire them. |
 
 ---

@@ -41,3 +41,11 @@ playwright-report/
 *.tgz
 *.bundle
 ahp-local-backups/
+
+# Editor and script backups
+*.bak
+*.bak[0-9]
+*.pre-*
+
+# Prisma migrations are source, not dumps: keep them despite *.sql above.
+!packages/database/prisma/migrations/**/migration.sql
