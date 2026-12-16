@@ -160,6 +160,8 @@ tags:
     description: Facility directory, departments, live queue. Phase 4.
   - name: sync
     description: Offline reconciliation. Cross-cutting.
+  - name: notifications
+    description: Push notification subscriptions for browsers and the mobile app. Cross-cutting.
   - name: system
     description: Health checks and realtime tickets.
 
@@ -2651,6 +2653,108 @@ paths:
         '204':
           description: Revoked
         '403': { $ref: '#/components/responses/Forbidden' }
+
+  # ----------------------------------------------------------------------
+  # Notifications — push subscriptions
+  # ----------------------------------------------------------------------
+
+  /notifications/push/config:
+    get:
+      tags: [notifications]
+      summary: Web push public key
+      description: |
+        The VAPID public key a browser needs to subscribe. Null while push is
+        not configured on the server; clients then hide the option.
+      operationId: getPushConfig
+      responses:
+        '200':
+          description: Push configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [web_push_public_key]
+                properties:
+                  web_push_public_key: { type: [string, 'null'] }
+
+  /notifications/push/subscriptions:
+    get:
+      tags: [notifications]
+      summary: List own active push subscriptions
+      operationId: listPushSubscriptions
+      responses:
+        '200':
+          description: Active subscriptions for the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/PushSubscription' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+    post:
+      tags: [notifications]
+      summary: Register this browser or device for push
+      description: |
+        Upserted on the endpoint (web) or token (expo). If another account
+        already holds the same endpoint, it moves to the caller, so a shared
+        computer only ever notifies whoever subscribed on it last.
+      operationId: createPushSubscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [platform, endpoint, keys]
+                  properties:
+                    platform: { type: string, const: web }
+                    endpoint: { type: string, format: uri, description: The push service URL (https). }
+                    keys:
+                      type: object
+                      required: [p256dh, auth]
+                      properties:
+                        p256dh: { type: string }
+                        auth: { type: string }
+                    user_agent: { type: string, maxLength: 300 }
+                - type: object
+                  required: [platform, token]
+                  properties:
+                    platform: { type: string, const: expo }
+                    token: { type: string, description: 'An Expo push token, ExponentPushToken[...]' }
+      responses:
+        '201':
+          description: Subscribed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushSubscription'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /notifications/push/subscriptions/revoke:
+    post:
+      tags: [notifications]
+      summary: Stop push to this browser or device
+      description: Called when the user turns notifications off and on sign-out. Revoking someone else's endpoint is a silent no-op.
+      operationId: revokePushSubscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint]
+              properties:
+                endpoint: { type: string, description: The web push endpoint or Expo token. }
+      responses:
+        '204':
+          description: Revoked
+        '401': { $ref: '#/components/responses/Unauthenticated' }
 
   # ----------------------------------------------------------------------
   # Prevention — risk, screening, vaccination
@@ -5616,6 +5720,17 @@ components:
     DeviceAlertType:
       type: string
       enum: [fall_detected, collision_detected, heart_rate_abnormal, spo2_low, no_motion, manual_trigger]
+
+    PushSubscription:
+      type: object
+      description: The endpoint and keys are never returned; they are a capability to message the device.
+      required: [id, platform, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        platform: { type: string, enum: [web, expo] }
+        user_agent: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: [string, 'null'], format: date-time }
 
     Device:
       type: object

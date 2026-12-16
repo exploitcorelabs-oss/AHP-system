@@ -77,6 +77,16 @@ enum Channel {
   ussd
   voice
   web
+  email
+  push
+}
+
+/// Where a push subscription delivers. `web` is a browser Push API
+/// subscription (VAPID); `expo` is an Expo push token from the mobile app,
+/// which Expo relays to FCM or APNs.
+enum PushPlatform {
+  web
+  expo
 }
 
 enum Specialty {
@@ -262,6 +272,7 @@ model User {
   refreshTokens    RefreshToken[]
   messagesSent     Message[]
   notifications    NotificationLog[]
+  pushSubscriptions PushSubscription[]
   idempotency      IdempotencyRecord[]
 
   version   Int      @default(1)
@@ -1104,6 +1115,36 @@ model NotificationLog {
   @@index([userId, createdAt])
   @@index([status, createdAt])
   @@map("notification_logs")
+}
+
+/// One browser or device that has agreed to receive push notifications for a
+/// user. A person signed in on a laptop and a phone has two.
+///
+/// The endpoint (web) or token (expo) is unique: if another account signs in
+/// on the same browser and subscribes, the row moves to that account rather
+/// than both accounts sharing one device's notifications.
+model PushSubscription {
+  id     String @id @default(uuid()) @db.Uuid
+  userId String @map("user_id") @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  platform PushPlatform
+  /// Web: the push service URL. Expo: the ExponentPushToken[...] string.
+  endpoint String  @unique @db.VarChar(1000)
+  /// Web only: the subscription's encryption keys.
+  p256dh   String? @db.VarChar(200)
+  auth     String? @db.VarChar(100)
+  userAgent String? @map("user_agent") @db.VarChar(300)
+
+  /// Set when the push service reports the subscription gone, or the user
+  /// turns notifications off. Revoked rows are never sent to.
+  revokedAt  DateTime? @map("revoked_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  @@index([userId, revokedAt])
+  @@map("push_subscriptions")
 }
 
 // ===========================================================================

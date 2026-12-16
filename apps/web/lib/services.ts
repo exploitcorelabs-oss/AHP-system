@@ -33,6 +33,7 @@ const ROUTES: Route[] = [
   { pattern: '/prescriptions', env: 'CONSULTATION_SERVICE_URL', port: 4005 },
   { pattern: '/messages', env: 'MESSAGING_SERVICE_URL', port: 4006 },
   { pattern: '/realtime', env: 'MESSAGING_SERVICE_URL', port: 4006 },
+  { pattern: '/notifications', env: 'NOTIFICATION_SERVICE_URL', port: 4008 },
   { pattern: '/follow-up-cycles', env: 'FOLLOWUP_SERVICE_URL', port: 4007 },
   { pattern: '/check-ins', env: 'FOLLOWUP_SERVICE_URL', port: 4007 },
   { pattern: '/adherence-logs', env: 'FOLLOWUP_SERVICE_URL', port: 4007 },

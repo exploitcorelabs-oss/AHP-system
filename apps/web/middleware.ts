@@ -2,7 +2,9 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { getToken } from 'next-auth/jwt';
 import { sessionCookieName } from './lib/authCookies';
 
-const PUBLIC = ['/login', '/api/auth'];
+// sw.js is fetched by the browser itself to check for updates, sometimes
+// without a session; a redirect there would break push for everyone.
+const PUBLIC = ['/login', '/api/auth', '/sw.js'];
 
 function homeFor(role?: string) {
   if (role === 'clinician') return '/doctor/queue';
