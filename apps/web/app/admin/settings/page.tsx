@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth';
 import { serverGet } from '@/lib/serverToken';
 import { PageHeader } from '@/components/ui';
 import { ProfileForm } from '@/components/ProfileForm';
+import { PushToggle } from '@/components/PushToggle';
 
 interface Me { full_name: string | null; email: string | null; phone_number: string | null; preferred_language: string | null }
 interface Health { status: string; dependencies?: Record<string, string> }
@@ -23,6 +24,10 @@ export default async function SettingsPage() {
         email={me?.email ?? null}
         phone={me?.phone_number ?? null}
       />
+      <section className="mt-10">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-ink-soft">Arifa</h2>
+        <div className="mt-3"><PushToggle /></div>
+      </section>
     </div>
   );
 }

@@ -16,11 +16,15 @@
     "@a-health/logger": "workspace:*",
     "dotenv": "^17.4.2",
     "express": "^5.1.0",
+    "nodemailer": "^10.6.7",
+    "web-push": "^4.0.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/express": "^5.0.3",
     "@types/node": "^22.10.0",
+    "@types/nodemailer": "^8.0.2",
+    "@types/web-push": "^3.6.4",
     "tsx": "^4.23.5",
     "typescript": "^5.9.3"
   }

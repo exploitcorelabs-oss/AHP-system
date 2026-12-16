@@ -53,7 +53,7 @@ Each module is an independent Express service with its own routes, tests and por
 | `consultation` | 4005 | Rule-based triage engine, clinician matching and offer fan-out, SLA worker (emergency 3 min, urgent 15 min, routine 2 h), care threads, clinician queue, prescriptions. |
 | `messaging` | 4006 | Thread-scoped messages with attachments, real-time delivery over WebSocket, SMS fallback when a message is not read in time. |
 | `followup` | 4007 | Follow-up cycles, scheduled check-ins, deviation detection, adherence logs and precomputed dose reminders. |
-| `notification` | 4008 | Outbound SMS queue with retries and a dispatch worker, Swahili-first templates. |
+| `notification` | 4008 | Outbound notification queue: SMS, email (SMTP) and push (browser Web Push, Expo for the mobile app), routed per recipient, with retries, a dispatch worker and Swahili-first templates. |
 
 ### Clinical support
 
@@ -86,6 +86,16 @@ Each module is an independent Express service with its own routes, tests and por
 |---|---|---|
 | `gateway` | 4021 | USSD and SMS bridge for basic phones. Mints a short-lived internal token and calls the same endpoints the web app calls. |
 | `sync` | 4022 | Offline change feed and replay of queued writes using their original idempotency keys. |
+
+### How notifications are delivered
+
+Producers never choose a channel. A service writes a `notification_logs` row with channel `app` (or the notification service's own `enqueue()` is called), and the dispatcher routes it per recipient:
+
+- **SMS** always, because it is the only channel a feature phone has.
+- **Push** to every browser or phone the person has subscribed, sent at once. Clinicians turn it on per browser under Settings; the planned mobile app registers an Expo token.
+- **Email** to anyone with an address on file.
+
+For new-message notifications, SMS and email wait `MESSAGE_SMS_GRACE_SECONDS` (3 minutes by default) and are dropped if the message was read in the meantime. Push and email copy carries no clinical detail, since lock screens and inboxes are read by others. Subscriptions a push service reports as gone are revoked automatically, and signing out of the web app unsubscribes that browser, so a shared ward computer does not keep receiving the previous user's notifications.
 
 ### Shared packages
 
@@ -248,6 +258,8 @@ Each of these is still a console stub in code. There is one adapter seam for eac
 | **SMS aggregator** | `notification`, OTP in `auth`, SMS fallback in `messaging` | Account, API key, approved sender ID (`A-HEALTH`), TCRA-compliant setup. Options include Africa's Talking, Beem Africa, NextSMS, Twilio. The generic `http` provider may need a small adapter for the chosen vendor's payload. | `SMS_PROVIDER=http`, `SMS_GATEWAY_URL`, `SMS_GATEWAY_KEY`, `SMS_SENDER_ID` |
 | **USSD short code + aggregator** | `gateway` | A USSD short code leased through an aggregator or operator (Vodacom, Tigo/Yas, Airtel, Halotel), with callbacks pointed at `https://API_DOMAIN/gateway/ussd/session`. | `GATEWAY_SHARED_SECRET` |
 | **Mobile money** | `payment` | Merchant accounts and API access for M-Pesa (Vodacom), Tigo Pesa / Mixx by Yas and Airtel Money, or one aggregator such as Selcom, AzamPay, ClickPesa or DPO. Webhooks go to `https://API_DOMAIN/payments/webhooks/<provider>`. | `MOBILE_MONEY_PROVIDER=http`, `MOBILE_MONEY_GATEWAY_URL`, `MOBILE_MONEY_GATEWAY_KEY`, `WEBHOOK_SECRET_MPESA`, `WEBHOOK_SECRET_TIGO_PESA`, `WEBHOOK_SECRET_AIRTEL_MONEY` |
+| **Email (SMTP)** | `notification` | A transactional mail account with a verified sending domain (SPF, DKIM, DMARC on the domain). Amazon SES, SendGrid, Mailgun, Postmark or Brevo all offer SMTP. Until set, email is off and SMS carries every notification. | `EMAIL_PROVIDER=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_FROM`, `APP_BASE_URL` |
+| **Web push keys** | `notification`, web app | No account needed: generate one VAPID key pair with `npx web-push generate-vapid-keys` and keep it for good. Browser push needs the web app on HTTPS. | `PUSH_PROVIDER=live`, `WEB_PUSH_VAPID_PUBLIC_KEY`, `WEB_PUSH_VAPID_PRIVATE_KEY`, `WEB_PUSH_SUBJECT` |
 | **Card payments** | `payment` | Card acquirer or payment gateway (for example DPO, Selcom, Flutterwave, Pesapal). | Adapter not yet written |
 
 #### 2. Infrastructure
@@ -276,7 +288,7 @@ Each of these is still a console stub in code. There is one adapter seam for eac
 |---|---|---|
 | **LLM hosting** | `ai` chat | Any OpenAI-compatible endpoint, for example self-hosted Llama 3.1 or MedGemma behind vLLM or TGI on a GPU host. Set `CHAT_PROVIDER=openai_compatible` and the `CHAT_MODEL_*` values. The rule-based stub is safe to keep. |
 | **Speech-to-text** | `ai` transcription | A Whisper-compatible HTTP endpoint that supports Swahili. Set `TRANSCRIBE_PROVIDER=whisper_http`, `TRANSCRIBE_ENDPOINT`. Needs object storage first. |
-| **Push notifications** | mobile app (not built) | Firebase Cloud Messaging and Apple Push Notification service once a native app exists. |
+| **Mobile push** | mobile app (not built) | The notification service already accepts Expo push tokens (`POST /notifications/push/subscriptions` with `platform: expo`) and sends through Expo, which relays to Firebase Cloud Messaging and Apple Push Notification service. The app needs FCM and APNs credentials uploaded to its Expo project. |
 | **Mobile build tooling** | mobile app (not built) | Expo / EAS, Apple Developer and Google Play accounts. |
 | **Insurance payer APIs** | `insurance` | NHIF and private insurers, for live eligibility and claims. |
 | **Ambulance / transport partners** | `emergency` | Real dispatch integration; transport units are an internal registry today. |
@@ -315,7 +327,7 @@ Each of these is still a console stub in code. There is one adapter seam for eac
 |---|---|
 | `auth` | `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_DAYS`, `OTP_TTL_SECONDS`, `OTP_ECHO_IN_RESPONSE` (must be `false` in production), `LOGIN_MAX_ATTEMPTS`, `LOGIN_LOCKOUT_MINUTES`, `PASSWORD_MIN_LENGTH` |
 | `gateway` | `GATEWAY_SHARED_SECRET` (16+ chars), `CONSULTATION_SERVICE_URL`, `MESSAGING_SERVICE_URL`, `FOLLOWUP_SERVICE_URL`, `USSD_SESSION_TTL_SECONDS` |
-| `notification` | `SMS_PROVIDER`, `SMS_GATEWAY_URL`, `SMS_GATEWAY_KEY`, `SMS_SENDER_ID`, `DISPATCH_INTERVAL_SECONDS`, `MAX_ATTEMPTS` |
+| `notification` | `SMS_PROVIDER`, `SMS_GATEWAY_URL`, `SMS_GATEWAY_KEY`, `SMS_SENDER_ID`, `EMAIL_PROVIDER`, `SMTP_*`, `EMAIL_FROM`, `APP_BASE_URL`, `PUSH_PROVIDER`, `WEB_PUSH_*`, `EXPO_ACCESS_TOKEN`, `NOTIFICATION_CHANNELS`, `MESSAGE_SMS_GRACE_SECONDS`, `DISPATCH_INTERVAL_SECONDS`, `MAX_ATTEMPTS` |
 | `payment` | `MOBILE_MONEY_PROVIDER`, `MOBILE_MONEY_GATEWAY_URL`, `MOBILE_MONEY_GATEWAY_KEY`, `WEBHOOK_SECRET_MPESA`, `WEBHOOK_SECRET_TIGO_PESA`, `WEBHOOK_SECRET_AIRTEL_MONEY`, `INTENT_TTL_MINUTES` |
 | `ai` | `CHAT_PROVIDER`, `CHAT_MODEL_ENDPOINT`, `CHAT_MODEL_KEY`, `CHAT_MODEL_NAME`, `TRANSCRIBE_PROVIDER`, `TRANSCRIBE_ENDPOINT` |
 | `messaging` | `PUBLIC_WS_URL`, `WS_HEARTBEAT_SECONDS`, `MESSAGE_SMS_GRACE_SECONDS`, `RATE_LIMIT_MESSAGES_PER_HOUR` |

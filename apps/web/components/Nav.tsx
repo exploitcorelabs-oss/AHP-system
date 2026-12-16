@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { signOut, useSession } from 'next-auth/react';
+import { disablePush } from '@/lib/push';
 import { useState } from 'react';
 import {
   Activity, Siren, BadgeCheck, BookOpen, Building2, CalendarDays, CreditCard,
@@ -108,6 +109,7 @@ export function Nav() {
           disabled={signingOut}
           onClick={async () => {
             setSigningOut(true);
+            await disablePush().catch(() => undefined);
             await signOut({ redirect: false, callbackUrl: '/login' });
             window.location.assign('/login');
           }}

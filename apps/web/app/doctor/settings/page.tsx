@@ -5,6 +5,7 @@ import { serverGet } from '@/lib/serverToken';
 import { PageHeader } from '@/components/ui';
 import { ProfileForm } from '@/components/ProfileForm';
 import { AvailabilityToggle } from '@/components/AvailabilityToggle';
+import { PushToggle } from '@/components/PushToggle';
 
 interface Me {
   id: string;
@@ -29,6 +30,14 @@ export default async function SettingsPage() {
         <div className="mt-3"><AvailabilityToggle /></div>
         <p className="mt-2 text-sm text-ink-soft">
           Ukiwa hupokei kesi, mfumo hautakupangia kesi mpya. Kesi ulizonazo zinabaki zako.
+        </p>
+      </section>
+
+      <section className="mt-10">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-ink-soft">Arifa</h2>
+        <div className="mt-3"><PushToggle /></div>
+        <p className="mt-2 text-sm text-ink-soft">
+          Pokea arifa za ujumbe na kesi mpya hata kama dirisha hili limefungwa. Barua pepe zinatumwa kwa anwani iliyo kwenye akaunti yako.
         </p>
       </section>
 
